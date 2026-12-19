@@ -8,13 +8,14 @@ readme = "README.md"
 packages = [{include = "chapter_marker_v3"}]
 
 [tool.poetry.dependencies]
-python = "^3.10"
+python = "^3.11"
 silero = "^0.4.1"
 openai-whisper = "^20230314"
 speechrecognition = "^3.10.0"
 docopt = "^0.6.2"
 pydub = "^0.25.1"
 torchaudio = "^2.0.1"
+transformers = "^5.27.0"
 
 
 [build-system]

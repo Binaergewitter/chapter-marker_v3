@@ -1,86 +1,71 @@
 {
-  description = "Application packaged using poetry2nix";
+  description = "Chapter Marker v3 — speech-to-text pipeline";
 
   inputs = {
-    flake-utils.url = "github:numtide/flake-utils";
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable-small";
-    poetry2nix = {
-      url = "github:nix-community/poetry2nix";
-      inputs.nixpkgs.follows = "nixpkgs";
-    };
+    flake-utils.url = "github:numtide/flake-utils";
   };
 
-  outputs = { self, nixpkgs, flake-utils, poetry2nix }:
+  outputs = { self, nixpkgs, flake-utils }:
     flake-utils.lib.eachDefaultSystem (system:
       let
-        #pkgs = nixpkgs.legacyPackages.${system};
         pkgs = import nixpkgs {
           inherit system;
           config.allowUnfree = true;
-          config.cudaSupport = true;
-          #config.cudaVersion = "12";
         };
-        # Change according to the driver used: stable, beta
-        nvidiaPackage = pkgs.linuxPackages.nvidiaPackages.stable;
-        inherit (poetry2nix.lib.mkPoetry2Nix { inherit pkgs; }) mkPoetryApplication defaultPoetryOverrides;
+        # python 3.12, not 3.14: speech_recognition imports stdlib `aifc`,
+        # removed in 3.13; pydub needs the `pyaudioop` shim until 3.13.
+        py = pkgs.python312;
+        pyPkgs = py.pkgs;
+        parakeetModel = pkgs.callPackage ./parakeet-model.nix { };
+        silero = pyPkgs.buildPythonPackage {
+          pname = "silero";
+          version = "0.4.1";
+          src = pkgs.fetchFromGitHub {
+            owner = "makefu";
+            repo = "silero-models";
+            rev = "7d51338";
+            hash = "sha256-o8UI0TUXY7iTudgd3FRFxZY34i7Cxip4hT1a8mkW9Y0";
+          };
+          format = "pyproject";
+          nativeBuildInputs = [ pyPkgs.setuptools ];
+          propagatedBuildInputs = [ pyPkgs.torch pyPkgs.torchaudio pyPkgs.pyyaml pyPkgs.omegaconf ];
+          doCheck = false;
+        };
+        env = pkgs.buildEnv {
+          name = "chapter-marker-v3";
+          paths = [
+            py
+            pyPkgs.numpy
+            pyPkgs.transformers
+            pyPkgs.torch
+            pyPkgs.torchaudio
+            pyPkgs.openai-whisper
+            pyPkgs.speechrecognition
+            pyPkgs.pydub
+            pyPkgs.docopt
+            pyPkgs.pyyaml
+            silero
+          ];
+        };
+        script = pkgs.writeShellScriptBin "chunks2text" ''
+          export PYTHONPATH="${env}/${py.sitePackages}"
+          export PARAKEET_MODEL_PATH="${parakeetModel}"
+          export HF_HUB_OFFLINE=1
+          export TRANSFORMERS_OFFLINE=1
+          exec ${py.interpreter} "''${CHAPTER_MARKER_REPO:-$PWD}/chunks2text.py" "$@"
+        '';
       in
       {
-        packages = {
-          myapp = mkPoetryApplication {
-            projectDir = self;
-            overrides = defaultPoetryOverrides.extend
-            (final: prev: {
-              openai-whisper = pkgs.python3.pkgs.openai-whisper;
-              torchaudio = pkgs.python3.pkgs.torchaudio;
-              torch = pkgs.python3.pkgs.torch;
-              pyyaml = pkgs.python3.pkgs.pyyaml;
-              silero = prev.silero.overridePythonAttrs
-              (
-                old: {
-                  src = pkgs.fetchFromGitHub {
-                    owner = "makefu";
-                    repo = "silero-models";
-                    rev = "7d51338";
-                    hash = "sha256-o8UI0TUXY7iTudgd3FRFxZY34i7Cxip4hT1a8mkW9Y0";
-                    #hash = pkgs.lib.fakeHash;
-                  };
-                }
-              );
-            });
-          };
-          default = self.packages.${system}.myapp;
-        };
-
-        # Shell for app dependencies.
-        #
-        #     nix develop
-        #
-        # Use this shell for developing your app.
-# :${nvidiaPackage}/lib
-            #export EXTRA_LDFLAGS="-L/lib -L${nvidiaPackage}/lib"
-            #export EXTRA_CCFLAGS="-I/usr/include"
+        packages.default = env;
+        packages.chunks2text = script;
         devShells.default = pkgs.mkShell {
-          inputsFrom = [ self.packages.${system}.myapp ];
+          packages = [ env ];
           shellHook = ''
-            export CUDA_PATH=${pkgs.cudatoolkit}
-            export LD_LIBRARY_PATH=${pkgs.cudaPackages.cuda_nvrtc}/lib
-          '';
-        };
-
-        # Shell for poetry.
-        #
-        #     nix develop .#poetry
-        #
-        # Use this shell for changes to pyproject.toml and poetry.lock.
-        devShells.poetry = pkgs.mkShell {
-            packages = [ pkgs.poetry ];
-            # export LD_LIBRARY_PATH="${nvidiaPackage}/lib:$LD_LIBRARY_PATH"
-            # export EXTRA_LDFLAGS="-L/lib -L${nvidiaPackage}/lib"
-          shellHook = ''
-            export CUDA_PATH=${pkgs.cudatoolkit}
-            export LD_LIBRARY_PATH=${pkgs.cudaPackages.cuda_nvrtc}/lib:${nvidiaPackage}/lib
-            export EXTRA_LDFLAGS="-L/lib -L${nvidiaPackage}/lib"
-            export EXTRA_CCFLAGS="-I/usr/include"
+            export PYTHONPATH="${env}/${py.sitePackages}"
+            export PARAKEET_MODEL_PATH="${parakeetModel}"
+            export HF_HUB_OFFLINE=1
+            export TRANSFORMERS_OFFLINE=1
           '';
         };
       });
