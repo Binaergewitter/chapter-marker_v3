@@ -30,7 +30,7 @@ if not MISTRAL_APIKEY:
 from silero import silero_stt, silero_tts
 import torch
 
-device = torch.device('cuda')  # gpu also works, but our models are fast enough for CPU
+device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')  # fall back to CPU when torch has no CUDA build
 model_sst, decoder, utils = silero_stt(language='de',version='v4',device=device,jit_model="jit_large")
 (read_batch, _ , _, prepare_model_input) = utils  # see function signature for details
 # model_tts , _ = silero_tts( language='de',  speaker='v3_de',device=device)
@@ -58,64 +58,6 @@ else:
 
 def whisperToText(wavfile):
     return whisper_model.transcribe(wavfile,language="de",fp16=False)["text"]
-
-from transformers import AutoProcessor, AutoModelForTDT
-import torchaudio
-
-parakeet_model_name = "nvidia/parakeet-tdt-0.6b-v3"
-parakeet_model_path = os.environ.get("PARAKEET_MODEL_PATH")
-_parakeet = None
-
-def _get_parakeet():
-    global _parakeet
-    if _parakeet is None:
-        if not parakeet_model_path:
-            raise RuntimeError("PARAKEET_MODEL_PATH not set; run via the nix-built app or nix develop")
-        processor = AutoProcessor.from_pretrained(parakeet_model_path)
-        model = AutoModelForTDT.from_pretrained(parakeet_model_path, dtype="float32")
-        model.to("cpu")  # MX330 2GB VRAM cannot hold the 2.5GB fp32 model
-        print(f"parakeet loaded on cpu from {parakeet_model_path}")
-        _parakeet = (processor, model)
-    return _parakeet
-
-def parakeetToText(wavfile):
-    processor, model = _get_parakeet()
-    waveform, sr = torchaudio.load(wavfile)
-    if waveform.shape[0] > 1:
-        waveform = waveform.mean(dim=0, keepdim=True)
-    target_sr = processor.feature_extractor.sampling_rate
-    if sr != target_sr:
-        waveform = torchaudio.functional.resample(waveform, sr, target_sr)
-    inputs = processor(waveform.squeeze(0).numpy(), sampling_rate=target_sr, return_tensors="pt")
-    with torch.no_grad():
-        output = model.generate(**inputs, return_dict_in_generate=True)
-    return processor.decode(output.sequences, skip_special_tokens=True)
-
-from transformers import AutoModelForSpeechSeq2Seq
-from transformers import AutoProcessor as CohereAutoProcessor
-
-cohere_model_name = "CohereLabs/cohere-transcribe-2.0-nano"
-cohere_model_path = os.environ.get("COHERE_MODEL_PATH")
-_cohere = None
-
-def _get_cohere():
-    global _cohere
-    if _cohere is None:
-        if not cohere_model_path:
-            raise RuntimeError("COHERE_MODEL_PATH not set; run via the nix-built app or nix develop")
-        processor = CohereAutoProcessor.from_pretrained(cohere_model_path)
-        model = AutoModelForSpeechSeq2Seq.from_pretrained(cohere_model_path, dtype="auto")
-        model.to("cpu")  # consistent with parakeet; 912MB weights fit VRAM but CPU is safe
-        print(f"cohere loaded on cpu from {cohere_model_path}")
-        _cohere = (processor, model)
-    return _cohere
-
-def cohereToText(wavfile):
-    processor, model = _get_cohere()
-    inputs = processor.apply_transcription_request(wavfile, language="de").to(model.device, dtype=model.dtype)
-    with torch.no_grad():
-        outputs = model.generate(**inputs)
-    return processor.decode(outputs, skip_special_tokens=True, audio_chunk_index=inputs["audio_chunk_index"])[0]
 
 
 def mistralToText(wavfile, model=MISTRAL_MODEL_DEFAULT):
@@ -216,8 +158,6 @@ def main():
     force = args.force
     mistral_key= f'mistral-{args.mistral_model}'
     whisper_key = f'whisper-{whisper_model_name}'
-    parakeet_key = f'parakeet-{parakeet_model_name.split("/")[-1]}'  # -> parakeet-parakeet-tdt-0.6b-v3
-    cohere_key = f'cohere-{cohere_model_name.split("/")[-1]}'  # -> cohere-cohere-transcribe-2.0-nano
     r = sr.Recognizer()
 
     # Load existing metadata (unless force is set, which clears all previous results)
@@ -254,10 +194,6 @@ def main():
         engine_totals[whisper_key] = {'total_seconds': 0, 'chunks_processed': 0}
     if mistral_key not in engine_totals:
         engine_totals[mistral_key] = {'total_seconds': 0, 'chunks_processed': 0}
-    if parakeet_key not in engine_totals:
-        engine_totals[parakeet_key] = {'total_seconds': 0, 'chunks_processed': 0}
-    if cohere_key not in engine_totals:
-        engine_totals[cohere_key] = {'total_seconds': 0, 'chunks_processed': 0}
 
     total_length = 0
     processed_count = 0
@@ -273,11 +209,9 @@ def main():
         chunk_exists = f in metadata.get('chunks', {})
         needs_whisper = force or not has_engine_result(metadata, f, whisper_key)
         needs_mistral = MISTRAL_APIKEY and (force or not has_engine_result(metadata, f, mistral_key))
-        needs_parakeet = force or not has_engine_result(metadata, f, parakeet_key)
-        needs_cohere = force or not has_engine_result(metadata, f, cohere_key)
         
         # Skip chunk entirely if all engines already have results
-        if not needs_whisper and not needs_mistral and not needs_parakeet and not needs_cohere:
+        if not needs_whisper and not needs_mistral:
             log.info(f"Skipping chunk {f}: all engines already have results")
             chunk_data = metadata['chunks'].get(f, {})
             total_length += chunk_data.get('length', length)
@@ -365,50 +299,6 @@ def main():
                     chunk_data['mistral_error'] = str(e)
             elif MISTRAL_APIKEY:
                 log.info(f"Skipping mistral for {f}: {mistral_key} result already exists")
-
-            # Parakeet transcription (only if needed)
-            if needs_parakeet:
-                start_parakeet = time.time()
-                logging.info(f"Handling file {file_path} with parakeet")
-                try:
-                    text_parakeet = parakeetToText(str(file_path))
-                    chunk_data['text'][parakeet_key] = text_parakeet
-                    end_parakeet = time.time()
-                    parakeet_duration = round(end_parakeet - start_parakeet, 2)
-                    chunk_data['timing'][parakeet_key] = parakeet_duration
-                    engine_totals[parakeet_key]['total_seconds'] += parakeet_duration
-                    engine_totals[parakeet_key]['chunks_processed'] += 1
-                    logging.info(f"parakeet: {chunk_data['text'][parakeet_key]}")
-                    logging.info(f"parakeet took {round(parakeet_duration)} seconds")
-                    if chunk_data['status'] != 'error':
-                        chunk_data['status'] = 'success'
-                except Exception as e:
-                    log.error(f"Error processing {f} with parakeet: {e}")
-                    chunk_data['parakeet_error'] = str(e)
-            else:
-                log.info(f"Skipping parakeet for {f}: {parakeet_key} result already exists")
-
-            # Cohere transcription (only if needed)
-            if needs_cohere:
-                start_cohere = time.time()
-                logging.info(f"Handling file {file_path} with cohere")
-                try:
-                    text_cohere = cohereToText(str(file_path))
-                    chunk_data['text'][cohere_key] = text_cohere
-                    end_cohere = time.time()
-                    cohere_duration = round(end_cohere - start_cohere, 2)
-                    chunk_data['timing'][cohere_key] = cohere_duration
-                    engine_totals[cohere_key]['total_seconds'] += cohere_duration
-                    engine_totals[cohere_key]['chunks_processed'] += 1
-                    logging.info(f"cohere: {chunk_data['text'][cohere_key]}")
-                    logging.info(f"cohere took {round(cohere_duration)} seconds")
-                    if chunk_data['status'] != 'error':
-                        chunk_data['status'] = 'success'
-                except Exception as e:
-                    log.error(f"Error processing {f} with cohere: {e}")
-                    chunk_data['cohere_error'] = str(e)
-            else:
-                log.info(f"Skipping cohere for {f}: {cohere_key} result already exists")
 
         chunk_end = time.time()
         chunk_data['total_chunk_time_seconds'] = round(chunk_end - chunk_start, 2)

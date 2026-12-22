@@ -9,66 +9,16 @@
   outputs = { self, nixpkgs, flake-utils }:
     flake-utils.lib.eachDefaultSystem (system:
       let
-        pkgsRaw = import nixpkgs {
+        pkgs = import nixpkgs {
           inherit system;
           config.allowUnfree = true;
-          config.allowUnsupportedSystem = true;
-          # silero STT runs on cuda (chunks2text device = torch.device('cuda'));
-          # without this flag the torch build has no libtorch_cuda.
-          # CUDA 12.6, not the 13.x default: CUDA 13 dropped sm_61, and this
-          # GPU is a Pascal MX330 (CC 6.1). One arch only — the default
-          # multi-arch nvcc build takes ~10 h on this laptop.
-          config.cudaSupport = true;
-          config.cudaCapabilities = [ "6.1" ];
-          # Make the 12.6 set the *default* cudaPackages so every consumer
-          # (torch, triton-cuda, …) resolves the same set; the overlay is
-          # applied before all-packages.nix builds the versioned sets.
-          overlays = [ (final: prev: { cudaPackages = prev.cudaPackages_12_6; }) ];
         };
-        # cuda-modules bug: libcudla ships only linux-aarch64 (Jetson) in the
-        # cuda manifest, so on x86_64 src evaluates to null and unpackPhase
-        # dies ("variable $src ... should point to the source"). tensorrt
-        # depends on it on every platform; give x86_64 a dummy source and
-        # skip the empty-output check. The cuda set is a fixed point without
-        # overrideScope, so override the attribute at the top level.
-        fakeLibcudla = pkgsRaw.cudaPackages_12_6.libcudla.overrideAttrs (_: {
-          src = pkgsRaw.runCommand "fake" { } "mkdir -p $out/x";
-          doInstallCheck = false;
-        });
-        # libnvshmem needs __match_all_sync / __half atomicAdd, which sm_61
-        # lacks. The fatbin is only device code; the GPU runs sm_61 kernels
-        # selected at runtime, and the library links fine. Build for sm_75.
-        nvshmemSm75 = pkgsRaw.cudaPackages_12_6.libnvshmem.overrideAttrs (old: {
-          cmakeFlags = (old.cmakeFlags or [ ]) ++ [ "-DCMAKE_CUDA_ARCHITECTURES=75" ];
-        });
-        pkgs = pkgsRaw // {
-          cudaPackages_12_6 = pkgsRaw.cudaPackages_12_6 // {
-            libcudla = fakeLibcudla;
-            libnvshmem = nvshmemSm75;
-          };
-          cudaPackages = pkgsRaw.cudaPackages_12_6 // {
-            libcudla = fakeLibcudla;
-            libnvshmem = nvshmemSm75;
-          };
-        };
-        # cuda-modules backendStdenv caps host gcc at 13 for CUDA 12.6, but
-        # the default stdenv is gcc 16 -> force the newest compatible stdenv.
-        stdenv = pkgs.gcc13Stdenv;
-        # python 3.12, not 3.14: speech_recognition imports stdlib `aifc`,
-        py = pkgs.python312;
+        # python 3.13: speech_recognition imports stdlib aifc/audioop (removed
+        # in 3.13); nixpkgs' speechrecognition 3.18 pulls the standard-aifc /
+        # audioop-lts shims on >=3.13, so 3.13 works without the py312 CUDA
+        # stack the old flake needed.
+        py = pkgs.python313;
         pyPkgs = py.pkgs;
-        # torch must be built against the CUDA 12.6 package set (see overlay
-        # above): cudaSupport is passed explicitly because the python-packages
-        # callPackage scope does not see this flake's config.cudaSupport.
-        cudaPkgs = pkgs.cudaPackages_12_6;
-        torch = pyPkgs.torch.override {
-          cudaSupport = true;
-          cudaPackages = cudaPkgs;
-        };
-        torchaudio = pyPkgs.torchaudio.override { inherit torch; };
-        parakeetModel = pkgs.callPackage ./nix/parakeet-model.nix { };
-        cohereModel = pkgs.callPackage ./nix/cohere-model.nix { };
-        overrides = pkgs.callPackage ./nix/python-overrides.nix { inherit pkgs; };
         silero = pyPkgs.buildPythonPackage {
           pname = "silero";
           version = "0.4.1";
@@ -83,68 +33,85 @@
           propagatedBuildInputs = [ pyPkgs.torch pyPkgs.torchaudio pyPkgs.pyyaml pyPkgs.omegaconf ];
           doCheck = false;
         };
+        # buildEnv does not follow propagatedBuildInputs, so the full runtime
+        # closure is listed explicitly. rclone/ffmpeg/curl are CLI phase tools.
         env = pkgs.buildEnv {
           name = "chapter-marker-v3";
           paths = [
             py
-            # torch/transformers/speechrecognition runtime deps: buildEnv does
-            # not follow propagatedBuildInputs, so list them explicitly.
-            pyPkgs.typing-extensions
+            # buildEnv does not follow propagatedBuildInputs: the full runtime
+            # closure of every import in the pipeline scripts is listed here.
+            # Core imports:
             pyPkgs.numpy
+            pyPkgs.torch
+            pyPkgs.torchaudio
+            pyPkgs.openai-whisper
+            pyPkgs.speechrecognition
+            pyPkgs.pydub
+            pyPkgs.docopt
+            pyPkgs.pyyaml
+            pyPkgs.requests
+            silero
+            # silero deps:
+            pyPkgs.omegaconf
+            pyPkgs.antlr4-python3-runtime
+            # requests deps:
+            pyPkgs.urllib3
+            pyPkgs.certifi
+            pyPkgs.charset-normalizer
+            pyPkgs.idna
+            # torch/torchaudio deps:
+            pyPkgs.typing-extensions
             pyPkgs.sympy
             pyPkgs.networkx
             pyPkgs.filelock
             pyPkgs.jinja2
             pyPkgs.fsspec
-            torch
-            torchaudio
-            pyPkgs.safetensors
-            # cohere engine needs transformers >= 5.27 (cohere_asr_v2); nixpkgs
-            # ships 5.22.1. See nix/python-overrides.nix for the override chain.
-            overrides.transformers
-            pyPkgs.tokenizers
+            pyPkgs.torchcodec
+            # openai-whisper deps:
+            pyPkgs.tiktoken
+            pyPkgs.blobfile
             pyPkgs.regex
             pyPkgs.tqdm
-            pyPkgs.packaging
-            pyPkgs.huggingface-hub
-            pyPkgs.openai-whisper
-            pyPkgs.tiktoken
+            pyPkgs.more-itertools
             pyPkgs.numba
             pyPkgs.llvmlite
-            pyPkgs.msgpack
-            pyPkgs.decorator
-            pyPkgs.more-itertools
+            # speechrecognition deps:
+            pyPkgs.standard-aifc
+            pyPkgs.standard-chunk
+            pyPkgs.standard-sunau
+            # pydub/speechrecognition need the audioop shim on py3.13:
+            pyPkgs.audioop-lts
+            # librosa (torchaudio audio backend) deps:
             pyPkgs.librosa
-            pyPkgs.audioread
-            pyPkgs.pooch
-            pyPkgs.platformdirs
-            pyPkgs.lazy-loader
-            pyPkgs.soxr
             pyPkgs.soundfile
+            pyPkgs.soxr
+            pyPkgs.cffi
+            pyPkgs.pycparser
             pyPkgs.scipy
             pyPkgs.scikit-learn
             pyPkgs.joblib
             pyPkgs.threadpoolctl
-            pyPkgs.omegaconf
-            pyPkgs.antlr4-python3-runtime
-            pyPkgs.speechrecognition
-            pyPkgs.pydub
-            pyPkgs.docopt
-            pyPkgs.requests
-            pyPkgs.urllib3
-            pyPkgs.certifi
-            pyPkgs.idna
-            pyPkgs.charset-normalizer
-            pyPkgs.pyyaml
-            silero
+            pyPkgs.narwhals
+            pyPkgs.pooch
+            pyPkgs.platformdirs
+            pyPkgs.packaging
+            pyPkgs.lazy-loader
+            pyPkgs.msgpack
+            pyPkgs.decorator
+            # CLI phase tools:
+            pkgs.rclone
+            pkgs.ffmpeg
+            pkgs.curl
           ];
         };
+        # The pipeline scripts live in the repo (scripts/); run them from the
+        # checkout. .env (MISTRAL_APIKEY) is sourced from the CWD, matching the
+        # old doit.sh behavior.
         cli = pkgs.writeShellScriptBin "chapter-marker" ''
+          export PATH="${env}/bin:$PATH"
           export PYTHONPATH="${env}/${py.sitePackages}"
-          export PARAKEET_MODEL_PATH="${parakeetModel}"
-          export COHERE_MODEL_PATH="${cohereModel}"
-          export HF_HUB_OFFLINE=1
-          export TRANSFORMERS_OFFLINE=1
+          test -f .env && . ./.env || true
           exec ${py.interpreter} "${self}/scripts/chapter-marker" "$@"
         '';
       in
@@ -154,11 +121,8 @@
         devShells.default = pkgs.mkShell {
           packages = [ env ];
           shellHook = ''
+            export PATH="${env}/bin:$PATH"
             export PYTHONPATH="${env}/${py.sitePackages}"
-            export PARAKEET_MODEL_PATH="${parakeetModel}"
-            export COHERE_MODEL_PATH="${cohereModel}"
-            export HF_HUB_OFFLINE=1
-            export TRANSFORMERS_OFFLINE=1
           '';
         };
       });

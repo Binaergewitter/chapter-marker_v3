@@ -22,7 +22,7 @@ Options:
 Phases (all resumable; see README.md for the why):
   1. download   fetch the recording from nextcloud via rclone
   2. split      split at silences into <SHOW>_chunks/ (split-voice.py)
-  3. stt        transcribe chunks with all engines into <SHOW>.json
+  3. stt        transcribe chunks with whisper + mistral into <SHOW>.json
   4. chapters   map transcript to chapter marks (<SHOW>.chapters.txt)
   5. upload     copy the chapters file to nextcloud
 """
@@ -86,6 +86,8 @@ def parse_input(args):
 
     # nextcloud path: front/show/filename
     parts = raw.split("/")
+    if len(parts) < 2:
+        sys.exit(f"cannot interpret {raw!r}; pass a nextcloud path (front/show/file) or a local file")
     return f"{parts[0]}/{parts[1]}", None, parts[1], False
 
 
@@ -105,7 +107,7 @@ def download(nextcloud_path, show):
         except subprocess.CalledProcessError:
             log.warning("cannot find %s, retrying", nextcloud_path)
             time.sleep(10)
-    os.rename(fname, dest)
+    os.replace(fname, dest)
     return dest
 
 
@@ -134,7 +136,7 @@ def main():
     run([sys.executable, REPO_DIR / "scripts" / "split-voice.py", local_file, show]
         + ([force] if force else []))
 
-    # 3. stt (all engines; per-engine resume happens inside chunks2text.py)
+    # 3. stt (whisper + mistral; per-engine resume happens inside chunks2text.py)
     run([sys.executable, REPO_DIR / "scripts" / "chunks2text.py", chunkdir, metadata]
         + ([force] if force else []))
 
@@ -144,6 +146,8 @@ def main():
         t2c += [f"--offset={args['--offset']}"]
     overrides = args["--override"]
     if isinstance(overrides, list):
+        if len(overrides) % 2:
+            sys.exit("--override takes CHAPTER CHUNKID pairs")
         for i in range(0, len(overrides), 2):
             t2c += ["--override", overrides[i], overrides[i + 1]]
     t2c += [metadata]
