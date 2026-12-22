@@ -115,7 +115,7 @@ def main():
     # docopt is a runtime dep of the nix env, not of the stdlib
     from docopt import docopt
 
-    args = docopt(__doc__, version="chapter-marker 3.0")
+    args = docopt(__doc__, version="chapter-marker 3.1")
     logging.basicConfig(
         level=logging.DEBUG if args["--verbose"] else logging.INFO,
         format="%(levelname)s %(name)s: %(message)s",

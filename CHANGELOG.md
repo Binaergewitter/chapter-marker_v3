@@ -1,0 +1,29 @@
+# Changelog
+
+## 3.1
+
+- scripts/ layout: `chapter-marker` CLI orchestrates download -> split -> stt ->
+  chapters -> upload (docopt), replacing the `doit*.sh` driver scripts.
+- CLI wrapper in the nix flake: PATH + PYTHONPATH + CWD `.env` sourcing
+  (MISTRAL_APIKEY), so `nix run .#` works from the repo root.
+- devShell (direnv) includes the `chapter-marker` package on PATH.
+- flake rewritten: poetry2nix dropped (broken: 2024-05 nixpkgs lock, missing
+  README for the wheel build, poetry2nix/nixpkgs incompatibility). Minimal
+  python313 env instead — speechrecognition 3.18 pulls the standard-aifc /
+  audioop-lts shims on >=3.13, no py312 CUDA stack needed. buildEnv lists the
+  full runtime closure explicitly; rclone/ffmpeg/curl included for the CLI
+  phases.
+- `chunks2text.py`: device fallback (`cuda` if available else `cpu`) so the
+  CPU-only torch build works.
+- parakeet/cohere direct-run engines reverted in favor of a separate STT
+  server direction (models, transformers/kernels/maturin override chain and
+  the CUDA 12.6 torch stack removed).
+- CLI fixes: 1-part non-file input gives a friendly error instead of
+  IndexError; `os.replace` for the download rename; `--override` pair guard.
+- README rewritten for the flake CLI.
+
+## 3.0
+
+- Third iteration of chapter-marker: silero VAD splitting, whisper + mistral
+  STT engines with per-engine resume, state-machine chapter heuristic,
+  podlove simple-chapters output. (`doit.sh` driver, poetry2nix flake.)
