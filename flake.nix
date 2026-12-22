@@ -119,7 +119,9 @@
         packages.default = cli;
         packages.env = env;
         devShells.default = pkgs.mkShell {
-          packages = [ env ];
+          # env provides the python runtime + libs; cli provides the
+          # chapter-marker bin on PATH (direnv loads this shell).
+          packages = [ env cli ];
           shellHook = ''
             export PATH="${env}/bin:$PATH"
             export PYTHONPATH="${env}/${py.sitePackages}"
