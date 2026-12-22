@@ -1,3 +1,5 @@
+# Parakeet TDT 0.6b v3 weights for transformers inference (nvidia/parakeet-tdt-0.6b-v3, CC-BY-4.0).
+# Pinned HF revision; only the six files AutoProcessor/AutoModelForTDT need.
 { lib, fetchurl, linkFarm }:
 
 let
