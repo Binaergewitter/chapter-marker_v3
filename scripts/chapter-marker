@@ -17,16 +17,24 @@ Options:
   -o, --offset MS    offset (ms) added to all chapter begin marks.
       --override CHAPTER CHUNKID
                      force a chapter onto a chunk number; repeatable.
+      --config PATH  config file to load (default: chapter-marker.toml or
+                     chapter-marker.json in the working directory).
   -v, --verbose      debug logging.
+
+Config file (optional; see chapter-marker.toml.example): feature flags and
+endpoints — nextcloud remote, pad url, workdir, stt engines + api endpoints.
+Missing file means all defaults (previous hardcoded behavior).
 
 Phases (all resumable; see README.md for the why):
   1. download   fetch the recording from nextcloud via rclone
   2. split      split at silences into <SHOW>_chunks/ (split-voice.py)
-  3. stt        transcribe chunks with whisper + mistral into <SHOW>.json
+  3. stt        transcribe chunks with the configured engines into <SHOW>.json
   4. chapters   map transcript to chapter marks (<SHOW>.chapters.txt)
   5. upload     copy the chapters file to nextcloud
 """
 
+import copy
+import json
 import logging
 import os
 import re
@@ -35,10 +43,61 @@ import sys
 from pathlib import Path
 
 REPO_DIR = Path(__file__).resolve().parent.parent
-PAD_URL = "https://pad.binaergewitter.de/"
-NEXTCLOUD_REMOTE = "next:Binärgewitter"
+CONFIG_FILES = ("chapter-marker.toml", "chapter-marker.json")
+
+# Defaults = the previously hardcoded values; a config file overrides them.
+DEFAULTS = {
+    "pad_url": "https://pad.binaergewitter.de/",
+    "nextcloud_remote": "next:Binärgewitter",
+    "workdir": ".",
+    "stt": {
+        "engines": ["whisper", "mistral"],
+        "whisper_model": "small",
+        "mistral": {
+            "api_url": "https://api.mistral.ai/v1/audio/transcriptions",
+            "model": "voxtral-mini-2602",
+            "apikey_env": "MISTRAL_APIKEY",
+        },
+    },
+}
 
 log = logging.getLogger("chapter-marker")
+
+
+def deep_merge(base, over):
+    for k, v in over.items():
+        if isinstance(v, dict) and isinstance(base.get(k), dict):
+            deep_merge(base[k], v)
+        else:
+            base[k] = v
+    return base
+
+
+def load_config(path=None):
+    """Load chapter-marker.toml (or .json); merge over DEFAULTS.
+
+    With `path`, load exactly that file. Without, search CWD for
+    chapter-marker.toml then chapter-marker.json. Missing file = defaults.
+    """
+    cfg = copy.deepcopy(DEFAULTS)
+    candidates = [Path(path)] if path else [Path(n) for n in CONFIG_FILES]
+    for p in candidates:
+        if not p.is_file():
+            if path:
+                sys.exit(f"config file {p} not found")
+            continue
+        log.info("loading config %s", p)
+        # Explicit --config paths may carry any suffix (e.g. .example);
+        # suffix .json -> json, everything else -> toml.
+        if p.suffix == ".json":
+            user = json.loads(p.read_text())
+        else:
+            import tomllib
+
+            user = tomllib.loads(p.read_text())
+        deep_merge(cfg, user)
+        break
+    return cfg
 
 
 def run(cmd, **kwargs):
@@ -46,12 +105,12 @@ def run(cmd, **kwargs):
     subprocess.run(cmd, check=True, **kwargs)
 
 
-def guess_show_number():
+def guess_show_number(pad_url):
     """Scrape the current show number from the BGT pad."""
-    log.info("retrieving current bgt show number from %s", PAD_URL)
+    log.info("retrieving current bgt show number from %s", pad_url)
     try:
         out = subprocess.run(
-            ["curl", "-sv", PAD_URL], capture_output=True, text=True, check=True
+            ["curl", "-sv", pad_url], capture_output=True, text=True, check=True
         )
         match = re.search(r"/bgt(\d+)", out.stderr + out.stdout)
     except (subprocess.CalledProcessError, OSError) as e:
@@ -60,8 +119,9 @@ def guess_show_number():
     return match.group(1) if match else "392"
 
 
-def parse_input(args):
+def parse_input(args, cfg):
     """Resolve INPUT to (nextcloud_path_or_None, local_file_or_None, show, is_local)."""
+    remote = cfg["nextcloud_remote"]
     if args["--show"]:
         show = f"BGT{args['--show'].upper().removeprefix('BGT')}"
         if args["--no-download"]:
@@ -69,12 +129,12 @@ def parse_input(args):
             if os.path.isfile(local):
                 return None, local, show, True
             sys.exit(f"{local} not found; pass the file as INPUT")
-        return f"{NEXTCLOUD_REMOTE}/{show}/local.flac", None, show, False
+        return f"{remote}/{show}/local.flac", None, show, False
 
     raw = args["INPUT"]
     if not raw:
-        show_num = guess_show_number()
-        raw = f"{NEXTCLOUD_REMOTE}/BGT{show_num}/local.flac"
+        show_num = guess_show_number(cfg["pad_url"])
+        raw = f"{remote}/BGT{show_num}/local.flac"
         log.info("using %s", raw)
     # local file (bare basename or path): derive show from its BGT<number> prefix
     if os.path.isfile(raw):
@@ -121,24 +181,39 @@ def main():
         format="%(levelname)s %(name)s: %(message)s",
     )
 
-    nextcloud_path, local_file, show, is_local = parse_input(args)
+    cfg = load_config(args["--config"])
+    workdir = cfg["workdir"]
+    stt = cfg["stt"]
+    mistral_cfg = stt["mistral"]
+
+    nextcloud_path, local_file, show, is_local = parse_input(args, cfg)
     log.info("show %s", show)
 
     if not is_local:
         local_file = download(nextcloud_path, show)
 
     force = "--force" if args["--force"] else ""
-    chunkdir = f"{show}_chunks"
-    metadata = f"{show}.json"
-    chapters = f"{show}.chapters.txt"
+    chunkdir = f"{workdir}/{show}_chunks"
+    metadata = f"{workdir}/{show}.json"
+    chapters = f"{workdir}/{show}.chapters.txt"
 
     # 2. split
-    run([sys.executable, REPO_DIR / "scripts" / "split-voice.py", local_file, show]
+    run([sys.executable, REPO_DIR / "scripts" / "split-voice.py", local_file, show,
+         "--chunkdir", chunkdir]
         + ([force] if force else []))
 
-    # 3. stt (whisper + mistral; per-engine resume happens inside chunks2text.py)
-    run([sys.executable, REPO_DIR / "scripts" / "chunks2text.py", chunkdir, metadata]
-        + ([force] if force else []))
+    # 3. stt (configured engines; per-engine resume happens inside chunks2text.py)
+    stt_cmd = [sys.executable, REPO_DIR / "scripts" / "chunks2text.py", chunkdir, metadata,
+               "--engines", ",".join(stt["engines"]),
+               "--whisper-model", stt["whisper_model"],
+               "--mistral-model", mistral_cfg["model"],
+               "--mistral-api-url", mistral_cfg["api_url"]]
+    # The apikey lives in the environment (secret); resolve its name from config.
+    stt_env = {**os.environ}
+    apikey = os.environ.get(mistral_cfg["apikey_env"])
+    if apikey is not None:
+        stt_env["MISTRAL_APIKEY"] = apikey
+    run(stt_cmd + ([force] if force else []), env=stt_env)
 
     # 4. chapters
     t2c = [sys.executable, REPO_DIR / "scripts" / "text2chapters.py"]
@@ -157,7 +232,7 @@ def main():
 
     # 5. upload
     if args["--upload"]:
-        remote = nextcloud_path.rsplit("/", 1)[0] if nextcloud_path else f"{NEXTCLOUD_REMOTE}/{show}"
+        remote = nextcloud_path.rsplit("/", 1)[0] if nextcloud_path else f"{cfg['nextcloud_remote']}/{show}"
         run(["rclone", "copy", chapters, remote])
 
     log.info("done: %s", chapters)

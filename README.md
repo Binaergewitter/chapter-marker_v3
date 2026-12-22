@@ -35,7 +35,20 @@ Options:
 | `-u, --upload` | upload the chapters file back to nextcloud |
 | `-o, --offset MS` | offset (ms) added to all chapter begin marks |
 | `--override CHAPTER CHUNKID` | force a chapter onto a chunk number; repeatable |
+| `--config PATH` | config file to load (default: `chapter-marker.toml`/`.json` in the working directory) |
 | `-v, --verbose` | debug logging |
+
+## Configuration
+
+`chapter-marker` loads `chapter-marker.toml` (or `chapter-marker.json`) from
+the working directory automatically; `--config PATH` overrides. Missing file
+= all defaults (the previous hardcoded behavior). See
+[chapter-marker.toml.example](chapter-marker.toml.example).
+
+Configurable: `pad_url`, `nextcloud_remote`, `workdir` (where chunk dir,
+metadata and chapters file go), `stt.engines` (feature flags: `whisper`,
+`mistral`), `stt.whisper_model`, and `stt.mistral` (`api_url`, `model`,
+`apikey_env`). Secrets stay in `.env`; `apikey_env` only names the env var.
 
 ## Engines
 
@@ -48,7 +61,8 @@ Options:
 
 ## Layout
 
-- `scripts/chapter-marker` — CLI orchestrator (docopt)
+- `scripts/chapter-marker` — CLI orchestrator (docopt); loads `chapter-marker.toml`/`.json` config
+- `chapter-marker.toml.example` — documented config defaults
 - `scripts/split-voice.py` — silence splitting
 - `scripts/chunks2text.py` — STT engines + per-engine resume
 - `scripts/text2chapters.py` — chapter heuristic (state machine over transcripts)

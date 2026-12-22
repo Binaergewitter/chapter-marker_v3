@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-""" usage: split-voice INGOTONSPUR [SENDUNGSNUMMER] [--force]
+""" usage: split-voice INGOTONSPUR [SENDUNGSNUMMER] [--force] [--chunkdir DIR]
 
 Options:
-    --force     Force re-splitting even if metadata file exists
+    --force        Force re-splitting even if metadata file exists
+    --chunkdir DIR Write chunks to DIR (default: <SENDUNGSNUMMER>_chunks)
 """
 
 import time
@@ -116,7 +117,7 @@ def write_metadata(folder_name, chunks_info, split_duration, source_file):
 def main():
     args = docopt(__doc__)
     bgtnum = args['SENDUNGSNUMMER'] or guess_sendungsnummer()
-    folder_name = f"{bgtnum}_chunks"
+    folder_name = args['--chunkdir'] or f"{bgtnum}_chunks"
     force = args['--force']
     print(f"Handling {bgtnum}")
 

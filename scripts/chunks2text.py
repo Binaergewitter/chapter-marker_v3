@@ -21,6 +21,7 @@ log = logging.getLogger("chunks2text")
 MISTRAL_API_URL = "https://api.mistral.ai/v1/audio/transcriptions"
 MISTRAL_MODEL_DEFAULT = "voxtral-mini-2602"
 MISTRAL_APIKEY = os.environ.get("MISTRAL_APIKEY")
+WHISPER_MODEL_DEFAULT = "small"
 
 if not MISTRAL_APIKEY:
     log.warning("MISTRAL_APIKEY environment variable not set. Mistral transcription will be disabled.")
@@ -45,22 +46,24 @@ def audioToText(wavfile):
     return text
 
 import whisper
-#whisper_model = whisper.load_model("medium")
-#whisper_model = whisper.load_model("base")
-whisper_model_name = "small"
-whisper_model = whisper.load_model(whisper_model_name)
 
-whisper_device = str(next(whisper_model.parameters()).device)
-if whisper_device.startswith("cuda"):
-    print(f"whisper running on GPU ({whisper_device})")
-else:
-    print(f"whisper running on CPU ({whisper_device})")
+# Set from CLI args in main(); module-level default keeps standalone use working.
+whisper_model_name = WHISPER_MODEL_DEFAULT
+_whisper_model = None
+
+def _get_whisper():
+    global _whisper_model
+    if _whisper_model is None:
+        _whisper_model = whisper.load_model(whisper_model_name)
+        dev = str(next(_whisper_model.parameters()).device)
+        print(f"whisper ({whisper_model_name}) running on {'GPU' if dev.startswith('cuda') else 'CPU'} ({dev})")
+    return _whisper_model
 
 def whisperToText(wavfile):
-    return whisper_model.transcribe(wavfile,language="de",fp16=False)["text"]
+    return _get_whisper().transcribe(wavfile,language="de",fp16=False)["text"]
 
 
-def mistralToText(wavfile, model=MISTRAL_MODEL_DEFAULT):
+def mistralToText(wavfile, model=MISTRAL_MODEL_DEFAULT, api_url=MISTRAL_API_URL):
     """Transcribe audio using Mistral AI API."""
     if not MISTRAL_APIKEY:
         raise RuntimeError("MISTRAL_APIKEY environment variable not set")
@@ -79,7 +82,7 @@ def mistralToText(wavfile, model=MISTRAL_MODEL_DEFAULT):
         }
         
         response = requests.post(
-            MISTRAL_API_URL,
+            api_url,
             headers=headers,
             files=files,
             data=data,
@@ -151,7 +154,16 @@ def main():
                         help='Force re-doing TTS for all chunks, ignoring previous results')
     parser.add_argument('--mistral-model', default=MISTRAL_MODEL_DEFAULT,
                         help=f'Mistral model to use for transcription (default: {MISTRAL_MODEL_DEFAULT})')
+    parser.add_argument('--mistral-api-url', default=MISTRAL_API_URL,
+                        help=f'Mistral transcription API endpoint (default: {MISTRAL_API_URL})')
+    parser.add_argument('--whisper-model', default=WHISPER_MODEL_DEFAULT,
+                        help=f'Whisper model to use for transcription (default: {WHISPER_MODEL_DEFAULT})')
+    parser.add_argument('--engines', default='whisper,mistral',
+                        help='Comma-separated list of engines to run (default: whisper,mistral)')
     args = parser.parse_args()
+    engines = [e.strip() for e in args.engines.split(',') if e.strip()]
+    mistral_api_url = args.mistral_api_url
+    whisper_model_name = args.whisper_model
 
     folder_name = args.chunkdir or f"{guess_sendungsnummer()}_chunks"
     metadata_path = args.metadata or f"{folder_name}.json"
@@ -207,8 +219,8 @@ def main():
 
         # Determine what needs to be processed per engine
         chunk_exists = f in metadata.get('chunks', {})
-        needs_whisper = force or not has_engine_result(metadata, f, whisper_key)
-        needs_mistral = MISTRAL_APIKEY and (force or not has_engine_result(metadata, f, mistral_key))
+        needs_whisper = "whisper" in engines and (force or not has_engine_result(metadata, f, whisper_key))
+        needs_mistral = "mistral" in engines and MISTRAL_APIKEY and (force or not has_engine_result(metadata, f, mistral_key))
         
         # Skip chunk entirely if all engines already have results
         if not needs_whisper and not needs_mistral:
@@ -278,7 +290,7 @@ def main():
                 logging.info(f"Handling file {file_path} with mistral (model: {args.mistral_model})")
 
                 try:
-                    text_mistral = mistralToText(str(file_path), model=args.mistral_model)
+                    text_mistral = mistralToText(str(file_path), model=args.mistral_model, api_url=mistral_api_url)
                     chunk_data['text'][mistral_key] = text_mistral
                     end_mistral = time.time()
                     mistral_duration = round(end_mistral - start_mistral, 2)

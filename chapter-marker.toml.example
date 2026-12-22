@@ -1,0 +1,28 @@
+# chapter-marker.toml — feature flags and endpoints.
+# All values optional; shown values are the defaults (no file = same behavior).
+# Loaded automatically from the working directory (chapter-marker.toml or
+# chapter-marker.json), or via --config PATH.
+
+# Where the current week's show number is scraped from.
+pad_url = "https://pad.binaergewitter.de/"
+
+# rclone remote for download/upload (front: part of the path).
+nextcloud_remote = "next:Binärgewitter"
+
+# Where chunk dir, metadata json and chapters file are written.
+workdir = "."
+
+[stt]
+# Feature flags: which engines run. Options: "whisper", "mistral".
+engines = ["whisper", "mistral"]
+
+# Local whisper model (openai-whisper).
+whisper_model = "small"
+
+[stt.mistral]
+# Mistral transcription API endpoint.
+api_url = "https://api.mistral.ai/v1/audio/transcriptions"
+model = "voxtral-mini-2602"
+# Name of the environment variable holding the API key (secret; the key
+# itself lives in .env, not here).
+apikey_env = "MISTRAL_APIKEY"

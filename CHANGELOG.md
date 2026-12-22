@@ -2,6 +2,13 @@
 
 ## 3.1
 
+- Configuration file: `chapter-marker` loads `chapter-marker.toml` (or
+  `.json`) from the working directory (or `--config PATH`) with defaults
+  matching the previous hardcoded behavior. Covers `pad_url`,
+  `nextcloud_remote`, `workdir`, `stt.engines` feature flags, `stt.whisper_model`,
+  `stt.mistral` (`api_url`, `model`, `apikey_env`). See
+  `chapter-marker.toml.example`. `chunks2text.py` gained `--engines`,
+  `--whisper-model`, `--mistral-api-url`; `split-voice.py` gained `--chunkdir`.
 - scripts/ layout: `chapter-marker` CLI orchestrates download -> split -> stt ->
   chapters -> upload (docopt), replacing the `doit*.sh` driver scripts.
 - CLI wrapper in the nix flake: PATH + PYTHONPATH + CWD `.env` sourcing

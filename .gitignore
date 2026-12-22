@@ -8,3 +8,5 @@ __pycache__/
 result
 .env
 latest_silero_models.yml
+
+chapter-marker.toml
