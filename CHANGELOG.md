@@ -1,5 +1,18 @@
 # Changelog
 
+## 3.2
+
+- audiocpp engines: transcribe through any OpenAI-compatible audio.cpp
+  server instead of in-process engines (`chunks2text.py` gained
+  `--audiocpp-api-url` / `--audiocpp-models`; config `stt.audiocpp.api_url` /
+  `stt.audiocpp.models`). Engine names are `audiocpp-<model>`. Makes the
+  pipeline runnable on machines without an NVIDIA GPU.
+- Unified engine dispatch in `chunks2text.py`: one table (`engine_keys`)
+  drives engine totals, per-engine resume checks and the transcription loop;
+  whisper/mistral blocks are no longer duplicated. Mistral errors now record
+  the unified `error` key + chunk `status: error` (the ad-hoc `mistral_error`
+  key is gone; existing success records are untouched).
+
 ## 3.1
 
 - Configuration file: `chapter-marker` loads `chapter-marker.toml` (or

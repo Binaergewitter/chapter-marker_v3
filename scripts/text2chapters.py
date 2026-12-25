@@ -40,6 +40,8 @@ class ChapterMarks:
     def __init__(self):
         self.chapters = OrderedDict()
         self.offset = 0
+        self.begin = 0
+        self.current = 0
 
 
 
@@ -79,7 +81,7 @@ class ChapterMarks:
                             log.info(f"Confirmed chunk {chunk} for chapter {k}")
                             break
             # step 2: calculates the next times
-            if chap.is_begin:
+            if chap.is_begin and chap.confirmed:
                 self.begin = data[chap.confirmed]['begin_speech']
             if chap.confirmed:
                 self.current = data[chap.confirmed]['begin_speech']

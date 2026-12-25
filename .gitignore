@@ -9,4 +9,5 @@ result
 .env
 latest_silero_models.yml
 
+e2e_sample.wav
 chapter-marker.toml

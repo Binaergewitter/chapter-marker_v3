@@ -6,7 +6,7 @@ Pipeline (all phases resumable — re-running picks up where the last run stoppe
 
 1. **download** — fetch the recording from nextcloud via rclone
 2. **split** — split at silences into `<SHOW>_chunks/` (silero VAD)
-3. **stt** — transcribe chunks with whisper + mistral into `<SHOW>.json`
+3. **stt** — transcribe chunks with the configured engines into `<SHOW>.json`
 4. **chapters** — map transcript to chapter marks (`<SHOW>.chapters.txt`)
 5. **upload** — copy the chapters file back to nextcloud
 
@@ -47,17 +47,33 @@ the working directory automatically; `--config PATH` overrides. Missing file
 
 Configurable: `pad_url`, `nextcloud_remote`, `workdir` (where chunk dir,
 metadata and chapters file go), `stt.engines` (feature flags: `whisper`,
-`mistral`), `stt.whisper_model`, and `stt.mistral` (`api_url`, `model`,
-`apikey_env`). Secrets stay in `.env`; `apikey_env` only names the env var.
+`mistral`, `audiocpp-<model>`), `stt.whisper_model`, `stt.mistral` (`api_url`,
+`model`, `apikey_env`) and `stt.audiocpp` (`api_url`, `models`). Secrets stay
+in `.env`; `apikey_env` only names the env var.
 
 ## Engines
 
 - **whisper** (openai-whisper, `small`) and **mistral** (voxtral API) run
   in-process; results are stored per engine under `text["<engine>-<model>"]`
   in `<SHOW>.json`, so each engine can be re-run independently.
-- **parakeet / cohere** are planned as a separate STT *server* (the MX330's
-  2GB VRAM cannot host the fp32 models in-process); the in-process engine
-  wiring was reverted in favor of that direction.
+- **audiocpp** engines: any model served by a remote audio.cpp server
+  (OpenAI-compatible `POST /v1/audio/transcriptions`), configured via
+  `stt.audiocpp.api_url` / `stt.audiocpp.models`; engine names are
+  `audiocpp-<model>` (default endpoint: `audio.euer.syntax-fehler.de` on omo).
+  With audiocpp engines the pipeline needs no local GPU for STT.
+
+## E2E test
+
+`scripts/test-e2e.sh` runs the full pipeline (split → STT via the real
+audio.cpp + mistral endpoints → chapters) on a 30 s sample in a temp dir.
+Generate the sample once (gitignored):
+
+```sh
+ffmpeg -i BGT392_local.flac -t 30 -ar 16000 -ac 1 e2e_sample.wav
+```
+
+Requires euer connectivity (audio endpoint) and `MISTRAL_APIKEY` in `.env`.
+Exits non-zero on any missing artifact or empty transcript.
 
 ## Layout
 

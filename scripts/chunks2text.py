@@ -96,6 +96,17 @@ def mistralToText(wavfile, model=MISTRAL_MODEL_DEFAULT, api_url=MISTRAL_API_URL)
         return result.get('text', '')
 
 
+def audiocppToText(wavfile, api_url, model, language="de"):
+    """Transcribe audio via an OpenAI-compatible audio.cpp server."""
+    with open(wavfile, 'rb') as audio_file:
+        files = {'file': (os.path.basename(wavfile), audio_file, 'audio/wav')}
+        data = {'model': model, 'language': language}
+        response = requests.post(api_url, files=files, data=data, timeout=600)
+    if response.status_code != 200:
+        raise RuntimeError(f"audio.cpp API error {response.status_code}: {response.text}")
+    return response.json().get('text', '')
+
+
 def guess_sendungsnummer():
     log.info("Retrieving current bgt show number")
     url = "https://pad.binaergewitter.de/"
@@ -160,6 +171,10 @@ def main():
                         help=f'Whisper model to use for transcription (default: {WHISPER_MODEL_DEFAULT})')
     parser.add_argument('--engines', default='whisper,mistral',
                         help='Comma-separated list of engines to run (default: whisper,mistral)')
+    parser.add_argument('--audiocpp-api-url', default='',
+                        help='audio.cpp server base url, e.g. https://audio.euer.syntax-fehler.de (empty = disable audiocpp engines)')
+    parser.add_argument('--audiocpp-models', default='',
+                        help='comma-separated audio.cpp model ids for engines audiocpp-<id> (e.g. parakeet,qwen3-asr)')
     args = parser.parse_args()
     engines = [e.strip() for e in args.engines.split(',') if e.strip()]
     mistral_api_url = args.mistral_api_url
@@ -170,6 +185,14 @@ def main():
     force = args.force
     mistral_key= f'mistral-{args.mistral_model}'
     whisper_key = f'whisper-{whisper_model_name}'
+    audiocpp_models = [m.strip() for m in args.audiocpp_models.split(',') if m.strip()]
+    audiocpp_engine_cfg = {}  # engine name -> model_id
+    audiocpp_keys = {}        # engine name -> metadata key
+    for m in audiocpp_models:
+        if args.audiocpp_api_url:
+            audiocpp_engine_cfg[f'audiocpp-{m}'] = m
+            audiocpp_keys[f'audiocpp-{m}'] = f'audiocpp-{m}'
+    engine_keys = {"whisper": whisper_key, "mistral": mistral_key, **audiocpp_keys}
     r = sr.Recognizer()
 
     # Load existing metadata (unless force is set, which clears all previous results)
@@ -202,10 +225,8 @@ def main():
 
     # Track engine timing across all chunks
     engine_totals = metadata.get('timing', {}).get('engines', {})
-    if whisper_key not in engine_totals:
-        engine_totals[whisper_key] = {'total_seconds': 0, 'chunks_processed': 0}
-    if mistral_key not in engine_totals:
-        engine_totals[mistral_key] = {'total_seconds': 0, 'chunks_processed': 0}
+    for k in engine_keys.values():
+        engine_totals.setdefault(k, {'total_seconds': 0, 'chunks_processed': 0})
 
     total_length = 0
     processed_count = 0
@@ -219,11 +240,18 @@ def main():
 
         # Determine what needs to be processed per engine
         chunk_exists = f in metadata.get('chunks', {})
-        needs_whisper = "whisper" in engines and (force or not has_engine_result(metadata, f, whisper_key))
-        needs_mistral = "mistral" in engines and MISTRAL_APIKEY and (force or not has_engine_result(metadata, f, mistral_key))
-        
+        needs = {}
+        for eng, key in engine_keys.items():
+            if eng not in engines:
+                continue
+            if eng == "mistral" and not MISTRAL_APIKEY:
+                continue
+            if eng.startswith("audiocpp-") and not args.audiocpp_api_url:
+                continue
+            needs[eng] = force or not has_engine_result(metadata, f, key)
+
         # Skip chunk entirely if all engines already have results
-        if not needs_whisper and not needs_mistral:
+        if not needs:
             log.info(f"Skipping chunk {f}: all engines already have results")
             chunk_data = metadata['chunks'].get(f, {})
             total_length += chunk_data.get('length', length)
@@ -257,60 +285,31 @@ def main():
         total_length += length
 
         with sr.AudioFile(str(file_path)) as source:
-            # Whisper transcription (only if needed)
-            if needs_whisper:
-                start_whisper = time.time()
-                logging.info(f"Handling file {file_path} with whisper")
-
+            for eng in needs:
+                key = engine_keys[eng]
+                t0 = time.time()
+                log.info(f"Handling file {file_path} with {eng}")
                 try:
-                    text = whisperToText(str(file_path))
-                    chunk_data['text'][whisper_key] = text
-                    end_whisper = time.time()
-                    whisper_duration = round(end_whisper - start_whisper, 2)
-                    chunk_data['timing'][whisper_key] = whisper_duration
-
-                    # Update engine totals
-                    engine_totals[whisper_key]['total_seconds'] += whisper_duration
-                    engine_totals[whisper_key]['chunks_processed'] += 1
-
-                    logging.info(f"whisper: {chunk_data['text'][whisper_key]}")
-                    logging.info(f"whisper took {round(whisper_duration)} seconds")
-
-                    chunk_data['status'] = 'success'
-                except Exception as e:
-                    log.error(f"Error processing {f} with whisper: {e}")
-                    chunk_data['status'] = 'error'
-                    chunk_data['error'] = str(e)
-            else:
-                log.info(f"Skipping whisper for {f}: {whisper_key} result already exists")
-
-            # Mistral transcription (only if needed)
-            if needs_mistral:
-                start_mistral = time.time()
-                logging.info(f"Handling file {file_path} with mistral (model: {args.mistral_model})")
-
-                try:
-                    text_mistral = mistralToText(str(file_path), model=args.mistral_model, api_url=mistral_api_url)
-                    chunk_data['text'][mistral_key] = text_mistral
-                    end_mistral = time.time()
-                    mistral_duration = round(end_mistral - start_mistral, 2)
-                    chunk_data['timing'][mistral_key] = mistral_duration
-
-                    # Update engine totals
-                    engine_totals[mistral_key]['total_seconds'] += mistral_duration
-                    engine_totals[mistral_key]['chunks_processed'] += 1
-
-                    logging.info(f"mistral: {chunk_data['text'][mistral_key]}")
-                    logging.info(f"mistral took {round(mistral_duration)} seconds")
-
-                    # Only set success if not already in error state
+                    if eng == "whisper":
+                        text = whisperToText(str(file_path))
+                    elif eng == "mistral":
+                        text = mistralToText(str(file_path), model=args.mistral_model, api_url=args.mistral_api_url)
+                    else:
+                        model_id = audiocpp_engine_cfg[eng]
+                        text = audiocppToText(str(file_path), args.audiocpp_api_url, model_id)
+                    chunk_data['text'][key] = text
+                    dur = round(time.time() - t0, 2)
+                    chunk_data['timing'][key] = dur
+                    engine_totals[key]['total_seconds'] += dur
+                    engine_totals[key]['chunks_processed'] += 1
+                    logging.info(f"{eng}: {chunk_data['text'][key]}")
+                    logging.info(f"{eng} took {round(dur)} seconds")
                     if chunk_data['status'] != 'error':
                         chunk_data['status'] = 'success'
                 except Exception as e:
-                    log.error(f"Error processing {f} with mistral: {e}")
-                    chunk_data['mistral_error'] = str(e)
-            elif MISTRAL_APIKEY:
-                log.info(f"Skipping mistral for {f}: {mistral_key} result already exists")
+                    log.error(f"Error processing {f} with {eng}: {e}")
+                    chunk_data['status'] = 'error'
+                    chunk_data['error'] = str(e)
 
         chunk_end = time.time()
         chunk_data['total_chunk_time_seconds'] = round(chunk_end - chunk_start, 2)

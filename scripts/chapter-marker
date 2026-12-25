@@ -22,7 +22,8 @@ Options:
   -v, --verbose      debug logging.
 
 Config file (optional; see chapter-marker.toml.example): feature flags and
-endpoints — nextcloud remote, pad url, workdir, stt engines + api endpoints.
+endpoints — nextcloud remote, pad url, workdir, stt engines (whisper,
+mistral, audiocpp-<model>) + api endpoints.
 Missing file means all defaults (previous hardcoded behavior).
 
 Phases (all resumable; see README.md for the why):
@@ -57,6 +58,10 @@ DEFAULTS = {
             "api_url": "https://api.mistral.ai/v1/audio/transcriptions",
             "model": "voxtral-mini-2602",
             "apikey_env": "MISTRAL_APIKEY",
+        },
+        "audiocpp": {
+            "api_url": "https://audio.euer.syntax-fehler.de/v1/audio/transcriptions",
+            "models": ["parakeet", "qwen3-asr"],
         },
     },
 }
@@ -175,7 +180,7 @@ def main():
     # docopt is a runtime dep of the nix env, not of the stdlib
     from docopt import docopt
 
-    args = docopt(__doc__, version="chapter-marker 3.1")
+    args = docopt(__doc__, version="chapter-marker 3.2")
     logging.basicConfig(
         level=logging.DEBUG if args["--verbose"] else logging.INFO,
         format="%(levelname)s %(name)s: %(message)s",
@@ -185,6 +190,7 @@ def main():
     workdir = cfg["workdir"]
     stt = cfg["stt"]
     mistral_cfg = stt["mistral"]
+    audiocpp_cfg = stt.get("audiocpp", {})
 
     nextcloud_path, local_file, show, is_local = parse_input(args, cfg)
     log.info("show %s", show)
@@ -207,7 +213,9 @@ def main():
                "--engines", ",".join(stt["engines"]),
                "--whisper-model", stt["whisper_model"],
                "--mistral-model", mistral_cfg["model"],
-               "--mistral-api-url", mistral_cfg["api_url"]]
+               "--mistral-api-url", mistral_cfg["api_url"],
+               "--audiocpp-api-url", audiocpp_cfg.get("api_url", ""),
+               "--audiocpp-models", ",".join(audiocpp_cfg.get("models", []))]
     # The apikey lives in the environment (secret); resolve its name from config.
     stt_env = {**os.environ}
     apikey = os.environ.get(mistral_cfg["apikey_env"])

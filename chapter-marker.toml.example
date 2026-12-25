@@ -13,8 +13,9 @@ nextcloud_remote = "next:Binärgewitter"
 workdir = "."
 
 [stt]
-# Feature flags: which engines run. Options: "whisper", "mistral".
-engines = ["whisper", "mistral"]
+# Feature flags: which engines run. Options: "whisper", "mistral", or
+# "audiocpp-<model>" for any model id served by the audio.cpp server.
+engines = ["whisper", "mistral"]  # or ["audiocpp-parakeet", "audiocpp-qwen3-asr"]
 
 # Local whisper model (openai-whisper).
 whisper_model = "small"
@@ -26,3 +27,10 @@ model = "voxtral-mini-2602"
 # Name of the environment variable holding the API key (secret; the key
 # itself lives in .env, not here).
 apikey_env = "MISTRAL_APIKEY"
+
+# audio.cpp server STT (OpenAI-compatible POST /v1/audio/transcriptions).
+# Engine names are "audiocpp-<model>" where <model> is the model id on the
+# server. Empty api_url disables them.
+[stt.audiocpp]
+api_url = "https://audio.euer.syntax-fehler.de/v1/audio/transcriptions"
+models = ["parakeet", "qwen3-asr"]
