@@ -12,6 +12,12 @@
   whisper/mistral blocks are no longer duplicated. Mistral errors now record
   the unified `error` key + chunk `status: error` (the ad-hoc `mistral_error`
   key is gone; existing success records are untouched).
+- `text2chapters.py`: an unconfirmed begin chapter (the mandatory opener
+  phrase never matched) is skipped instead of crashing with `KeyError(None)`;
+  `begin`/`current` are initialized in `__init__`.
+- `scripts/test-e2e.sh`: end-to-end smoke test — full pipeline (split → STT
+  via the real audio.cpp + mistral endpoints → chapters) on a 30 s sample
+  (`e2e_sample.wav`, gitignored) in a temp dir; see README "E2E test".
 
 ## 3.1
 
